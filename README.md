@@ -33,19 +33,17 @@ any other OpenAI-compatible `/v1/chat/completions` endpoint.
 
 ## Installation
 
-Replace `YOUR_GITHUB_USER` with the account the repository lives under.
-
 **vim.pack** (built into Neovim 0.12+), in `init.lua`:
 
 ```lua
-vim.pack.add({ "https://github.com/YOUR_GITHUB_USER/llama-nvim-comma-c" })
+vim.pack.add({ "https://github.com/sieste/llama-nvim-comma-c" })
 ```
 
 **lazy.nvim:**
 
 ```lua
 {
-  "YOUR_GITHUB_USER/llama-nvim-comma-c",
+  "sieste/llama-nvim-comma-c",
   main = "llama_comma_c",
   opts = {}, -- see Configuration
 }
@@ -54,7 +52,7 @@ vim.pack.add({ "https://github.com/YOUR_GITHUB_USER/llama-nvim-comma-c" })
 **Without a plugin manager:**
 
 ```sh
-git clone https://github.com/YOUR_GITHUB_USER/llama-nvim-comma-c \
+git clone https://github.com/sieste/llama-nvim-comma-c \
   ~/.local/share/nvim/site/pack/plugins/start/llama-nvim-comma-c
 ```
 
@@ -136,3 +134,7 @@ vim.keymap.set("n", "<leader>L", llama.stop)
    piece is inserted at an extmark that moves along behind the text, so
    your other edits don't throw it off.
 4. All the inserts are joined into one undo step.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
