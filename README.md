@@ -75,8 +75,10 @@ The `,c` mappings are set up automatically, so there's no need to call
 
 Notes:
 
-- In normal mode, text goes *before* the character under the cursor. On a
-  blank or whitespace-only line it goes after the indentation.
+- In normal mode, text goes *before* the character under the cursor. With
+  the cursor on the last character of a line, it goes at the end of the line,
+  so you can type `Dear `, press `Esc` and then `,c` to continue. On a blank
+  or whitespace-only line it goes after the indentation.
 - In visual mode, the selection is only deleted when the first text
   arrives, so stopping early leaves it untouched. Block selections
   (`Ctrl-v`) aren't supported.
@@ -109,6 +111,10 @@ require("llama_comma_c").setup({
   -- models whose chat template supports it (e.g. Qwen). Use {} for servers
   -- that reject unknown fields.
   extra_body = { chat_template_kwargs = { enable_thinking = false } },
+  -- With text before the cursor on the same line, send it as the start of the
+  -- model's reply, so the model carries on from it. Use false for servers that
+  -- reject a conversation ending in an assistant message.
+  prefill = true,
   -- insert_prompt = "...", replace_prompt = "...",  -- the two system prompts
 })
 ```
@@ -129,7 +135,9 @@ vim.keymap.set("n", "<leader>L", llama.stop)
    and filetype. A system prompt explains what to write there.
 2. For mid-line selections, the text just before and after the selection
    is spelled out separately as well. Without that, models tend to repeat
-   it.
+   it. In normal mode, text before the cursor on the same line is sent as
+   the start of the model's own reply, so that it carries on from there
+   with the right space or line break (`prefill` in the configuration).
 3. The request goes out with `curl` and `"stream": true`. Each streamed
    piece is inserted at an extmark that moves along behind the text, so
    your other edits don't throw it off.

@@ -144,6 +144,23 @@ local function insert(j, text)
   j.ends_with_nl = text:sub(-1) == "\n"
 end
 
+-- Clean up the start of a reply that continues the text before the cursor (see
+-- line_start). Returns nil while more text is needed to decide.
+local function join_start(before, text, final)
+  local core = before:match("^(.-)%s*$")
+  for _, junk in ipairs({ "</think>", core }) do
+    -- A prefilled reply can start with a stray </think>. And servers that don't
+    -- continue a prefilled reply may repeat the text before the cursor.
+    if #text < #junk and not final and junk:sub(1, #text) == text then return nil end
+    if text:sub(1, #junk) == junk then text = text:sub(#junk + 1) end
+  end
+  if #core < #before then -- the space before the cursor is already in the buffer
+    text = text:gsub("^[ \t]+", "")
+    if text == "" and not final then return nil end
+  end
+  return text
+end
+
 -- Strip a markdown code fence around the whole reply (the model sometimes adds
 -- one despite the rules). Text is held back only while it could still be the
 -- opening fence, or, once fenced, while the tail could be the closing fence.
@@ -173,20 +190,46 @@ local function feed(j, text, final)
       if cut then out, hold = out:sub(1, cut - 1), out:sub(cut) end
     end
   end
+  if j.before then
+    local rest = join_start(j.before, out, final)
+    if not rest then return end -- j.pending still has it all
+    out, j.before = rest, nil
+  end
   j.pending = hold
   insert(j, out)
 end
 
+-- The model may finish the line by writing out the text after the cursor too,
+-- which is still there. Remove that copy from the end of the reply.
+local function trim_after(j)
+  if not (j.after and j.after:match("%S") and j.changed and vim.api.nvim_buf_is_valid(j.buf)) then return end
+  local pos = vim.api.nvim_buf_get_extmark_by_id(j.buf, ns, j.mark, {})
+  if #pos == 0 then return end
+  local line = vim.api.nvim_buf_get_lines(j.buf, pos[1], pos[1] + 1, false)[1]
+  local from = pos[2] - #j.after
+  -- Only within the last line of what was inserted, never in the text before it.
+  local min = pos[1] == j.row and j.col or 0
+  if from < min or line:sub(from + 1, pos[2]) ~= j.after or line:sub(pos[2] + 1) ~= j.after then return end
+  vim.api.nvim_buf_call(j.buf, function()
+    pcall(vim.cmd.undojoin)
+    vim.api.nvim_buf_set_text(j.buf, pos[1], from, pos[1], pos[2], {})
+  end)
+end
+
 -- Send the request and stream the reply in at (row, col), 0-based.
 -- With an end position, that range is replaced.
-local function start(buf, system, user, row, col, erow, ecol, linewise, indent)
+local function start(buf, system, user, row, col, erow, ecol, linewise, indent, before, after)
   local cfg = M.config
+  local messages = {
+    { role = "system", content = system },
+    { role = "user", content = user },
+  }
+  if before and cfg.prefill then
+    table.insert(messages, { role = "assistant", content = (before:gsub("%s+$", "")) })
+  end
   local body = vim.json.encode(vim.tbl_deep_extend("force", {
     model = cfg.model,
-    messages = {
-      { role = "system", content = system },
-      { role = "user", content = user },
-    },
+    messages = messages,
     stream = true,
     max_tokens = cfg.max_tokens,
     temperature = cfg.temperature,
@@ -194,10 +237,14 @@ local function start(buf, system, user, row, col, erow, ecol, linewise, indent)
 
   local j = {
     buf = buf,
+    row = row,
+    col = col,
     mark = vim.api.nvim_buf_set_extmark(buf, ns, row, col, { right_gravity = true }),
     endmark = erow and vim.api.nvim_buf_set_extmark(buf, ns, erow, ecol, { right_gravity = true }) or nil,
     linewise = linewise,
     indent = indent, -- length of the whitespace-only line's indentation, if any
+    before = before, -- text the reply continues, until its start has been handled
+    after = after, -- rest of the line after the cursor
     chunks = 0,
     t0 = vim.uv.hrtime(),
     partial = "", -- incomplete line carried over between stdout reads
@@ -243,6 +290,7 @@ local function start(buf, system, user, row, col, erow, ecol, linewise, indent)
         if j.cancelled or job ~= j then return end
         if j.partial ~= "" then on_line(j.partial) end
         feed(j, "", true) -- flush what the fence filter held back
+        trim_after(j)
         if res.code ~= 0 then
           M.finish("curl failed: " .. vim.trim(res.stderr or ""))
         elseif j.errtext ~= "" then
@@ -253,6 +301,17 @@ local function start(buf, system, user, row, col, erow, ecol, linewise, indent)
       end)
     end
   )
+end
+
+-- The end of the text before the cursor (whole words, up to about 60 bytes), or
+-- nil if it's blank. It's sent as the start of the model's own reply, for the
+-- model to continue. Otherwise models tend to repeat it, and they hardly ever
+-- start a reply with a space or line break, even if one is needed there
+-- ("Dear" -> "DearMartin").
+local function line_start(text)
+  text = text:match("^%s*(.*)$")
+  if text == "" then return nil end
+  return #text > 60 and text:sub(-60):match("%s(%S.*)$") or text
 end
 
 -- Normal mode: insert at the cursor.
@@ -268,9 +327,15 @@ function M.insert_at_cursor()
   if line:match("^%s*$") then
     col = #line
     indent = #line > 0 and #line or nil
+  elseif col + vim.fn.matchend(line:sub(col + 1), ".") >= #line then
+    -- Likewise on the last character (where Esc leaves the cursor after typing
+    -- at the end of a line): continue after it, not in front of it.
+    col = #line
   end
-  lines[row] = line:sub(1, col) .. CURSOR .. line:sub(col + 1)
-  start(buf, M.config.insert_prompt, file_header(buf) .. table.concat(lines, "\n"), row - 1, col, nil, nil, false, indent)
+  local before, after = line:sub(1, col), line:sub(col + 1)
+  lines[row] = before .. CURSOR .. after
+  local user = file_header(buf) .. table.concat(lines, "\n")
+  start(buf, M.config.insert_prompt, user, row - 1, col, nil, nil, false, indent, line_start(before), after)
 end
 
 -- Visual mode: ask for an instruction, then replace the selection.
@@ -342,6 +407,10 @@ M.defaults = {
   -- models whose chat template supports it (Qwen 3/4 and others); set to {}
   -- for servers that reject unknown fields.
   extra_body = { chat_template_kwargs = { enable_thinking = false } },
+  -- With text before the cursor on the same line, send it as the start of the
+  -- model's reply, so the model carries on from it. Set to false for servers
+  -- that reject a conversation ending in an assistant message.
+  prefill = true,
   -- System prompts for the two modes
   insert_prompt = INSERT_PROMPT,
   replace_prompt = REPLACE_PROMPT,
